@@ -1,0 +1,597 @@
+import React, { useState, useEffect } from 'react';
+import { Beaker, Battery, Zap, Settings, RefreshCw, Activity, Video } from 'lucide-react';
+
+// Dữ liệu thế điện cực chuẩn (V)
+const STANDARD_POTENTIALS = {
+  Mg: { e0: -2.37, n: 2, ion: 'Mg²⁺' },
+  Zn: { e0: -0.76, n: 2, ion: 'Zn²⁺' },
+  Fe: { e0: -0.44, n: 2, ion: 'Fe²⁺' },
+  Cu: { e0: 0.34, n: 2, ion: 'Cu²⁺' },
+  Ag: { e0: 0.80, n: 1, ion: 'Ag⁺' }
+};
+
+const METALS = Object.keys(STANDARD_POTENTIALS);
+
+export default function GalvanicCellLab() {
+  const [activeTab, setActiveTab] = useState(1);
+
+  // --- STATE CHO GIAI ĐOẠN 1: TẮT GHÉP ---
+  const [p1LeftElec, setP1LeftElec] = useState(null);
+  const [p1LeftSol, setP1LeftSol] = useState(null);
+  const [p1RightElec, setP1RightElec] = useState(null);
+  const [p1RightSol, setP1RightSol] = useState(null);
+  const [p1SaltBridge, setP1SaltBridge] = useState(false);
+  const [p1Wire, setP1Wire] = useState(false);
+  
+  const isP1Success = 
+    ((p1LeftElec === 'Zn' && p1LeftSol === 'ZnSO4' && p1RightElec === 'Cu' && p1RightSol === 'CuSO4') ||
+     (p1LeftElec === 'Cu' && p1LeftSol === 'CuSO4' && p1RightElec === 'Zn' && p1RightSol === 'ZnSO4')) &&
+    p1SaltBridge && p1Wire;
+
+  // --- STATE CHO GIAI ĐOẠN 3: KỸ SƯ NĂNG LƯỢNG ---
+  const [p3LeftMetal, setP3LeftMetal] = useState('Zn');
+  const [p3LeftConc, setP3LeftConc] = useState(1.0);
+  const [p3RightMetal, setP3RightMetal] = useState('Cu');
+  const [p3RightConc, setP3RightConc] = useState(1.0);
+  const [p3DataLog, setP3DataLog] = useState([]);
+
+  // --- HÀM XỬ LÝ KÉO THẢ CHO TAB 1 ---
+  const handleDragStart = (e, type, value) => {
+    e.dataTransfer.setData('type', type);
+    e.dataTransfer.setData('value', value);
+  };
+
+  const handleDrop = (e, targetZone) => {
+    e.preventDefault();
+    const type = e.dataTransfer.getData('type');
+    const value = e.dataTransfer.getData('value');
+
+    if (type === 'bridge') setP1SaltBridge(true);
+    else if (type === 'wire') setP1Wire(true);
+    else if (targetZone === 'left') {
+      if (type === 'elec') {
+        setP1LeftElec(value);
+        if (p1RightElec === value) setP1RightElec(null); // Tránh trùng 2 cực
+      }
+      if (type === 'sol') setP1LeftSol(value);
+    } else if (targetZone === 'right') {
+      if (type === 'elec') {
+        setP1RightElec(value);
+        if (p1LeftElec === value) setP1LeftElec(null);
+      }
+      if (type === 'sol') setP1RightSol(value);
+    }
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+  };
+
+  // Tính toán hiệu điện thế theo phương trình Nernst
+  const calculateVoltage = (m1, c1, m2, c2) => {
+    let anode, cathode, cAnode, cCathode;
+    const p1 = STANDARD_POTENTIALS[m1];
+    const p2 = STANDARD_POTENTIALS[m2];
+
+    if (p1.e0 < p2.e0) {
+      anode = p1; cathode = p2; cAnode = c1; cCathode = c2;
+    } else if (p1.e0 > p2.e0) {
+      anode = p2; cathode = p1; cAnode = c2; cCathode = c1;
+    } else {
+      return 0.00; // Cùng kim loại, nồng độ bằng nhau -> 0V. Nếu nồng độ khác nhau là pin nồng độ (chưa tính ở đây cho đơn giản)
+    }
+
+    const e0Cell = cathode.e0 - anode.e0;
+    // Phương trình Nernst đơn giản hóa: E = E0 - (0.0592/n_chung) * log(Q)
+    const nCommon = anode.n * cathode.n; // Bội chung
+    const qAnodePower = cathode.n;
+    const qCathodePower = anode.n;
+    
+    const Q = Math.pow(cAnode, qAnodePower) / Math.pow(cCathode, qCathodePower);
+    const eCell = e0Cell - (0.0592 / nCommon) * Math.log10(Q);
+    
+    return Math.max(0, eCell).toFixed(2);
+  };
+
+  const recordData = () => {
+    const v = calculateVoltage(p3LeftMetal, p3LeftConc, p3RightMetal, p3RightConc);
+    setP3DataLog([...p3DataLog, {
+      id: p3DataLog.length + 1,
+      left: `${p3LeftMetal} (${p3LeftConc}M)`,
+      right: `${p3RightMetal} (${p3RightConc}M)`,
+      voltage: v
+    }]);
+  };
+
+  // --- RENDER HELPERS CHO TAB 1 ---
+  const renderTab1Electrode = (metal) => {
+    if (!metal) return <div className="absolute bottom-8 w-8 h-32 border-2 border-dashed border-gray-300 bg-white z-10 cursor-pointer"></div>;
+    
+    const isZn = metal === 'Zn';
+    const isCu = metal === 'Cu';
+    
+    return (
+      <div className="absolute bottom-8 z-10 flex flex-col items-center">
+        {/* Phần trên mặt nước (không thay đổi) */}
+        <div className={`w-8 h-12 ${isZn ? 'bg-gray-400 border-gray-500' : 'bg-orange-400 border-orange-600'} rounded-t border-t border-l border-r flex items-center justify-center text-xs font-bold text-white shadow-sm z-20`}>
+          {metal}
+        </div>
+        {/* Phần ngập trong dung dịch (Ăn mòn / Bồi đắp từ từ khi pin chạy) */}
+        <div className={`h-20 ${isZn ? 'bg-gray-400 border-gray-500' : 'bg-orange-400 border-orange-600'} border-l border-r border-b transition-all duration-[12000ms] ease-out origin-top flex items-end justify-center ${
+          isP1Success && isZn ? 'w-6 rounded-b-[4px] bg-gray-300' : 
+          isP1Success && isCu ? 'w-10 rounded-b-[4px] border-b-2 bg-orange-500' : 'w-8'
+        }`}></div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-100 p-4 md:p-8 text-slate-800" style={{ fontFamily: '"Times New Roman", Times, serif' }}>
+      <div className="max-w-6xl mx-auto bg-white rounded-xl shadow-2xl overflow-hidden border border-slate-300">
+        
+        {/* Header / Tabs */}
+        <div className="bg-slate-900 text-white p-5 border-b-4 border-cyan-600">
+          <h1 className="text-3xl font-bold flex items-center gap-3 mb-5 tracking-wide">
+            <Beaker className="text-cyan-400 w-8 h-8" /> Thí nghiệm ảo: Pin Điện Hóa Galvani Hoduyen
+          </h1>
+          <div className="flex flex-wrap gap-3">
+            <button onClick={() => setActiveTab(1)} className={`px-5 py-2.5 rounded-lg font-bold transition-all duration-200 border ${activeTab === 1 ? 'bg-cyan-600 border-cyan-500 text-white shadow-md' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white'}`}>
+              1. Thử thách Lắp ráp
+            </button>
+            <button onClick={() => setActiveTab(2)} disabled={!isP1Success && activeTab !== 2} className={`px-5 py-2.5 rounded-lg font-bold transition-all duration-200 border ${activeTab === 2 ? 'bg-cyan-600 border-cyan-500 text-white shadow-md' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white'} ${!isP1Success ? 'opacity-50 cursor-not-allowed' : ''}`}>
+              2. Hành trình Electron {isP1Success ? '🔓' : '🔒'}
+            </button>
+            <button onClick={() => setActiveTab(3)} className={`px-5 py-2.5 rounded-lg font-bold transition-all duration-200 border ${activeTab === 3 ? 'bg-cyan-600 border-cyan-500 text-white shadow-md' : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white'}`}>
+              3. Kỹ sư Năng lượng
+            </button>
+          </div>
+        </div>
+
+        {/* Content Area */}
+        <div className="p-6 md:p-8">
+
+          {/* TAB 1: THỬ THÁCH LẮP RÁP */}
+          {activeTab === 1 && (
+            <div className="animate-fade-in">
+              <div className="mb-8 bg-slate-50 p-5 rounded-r-xl border-l-4 border-cyan-600 shadow-sm text-slate-800">
+                <h3 className="font-bold text-xl mb-2 flex items-center gap-2 text-slate-900">
+                  <Battery className="w-6 h-6 text-cyan-600" /> Nhiệm vụ của bạn:
+                </h3>
+                <p className="text-lg">Kho chứa đồ đang có rất nhiều linh kiện lộn xộn. Hãy <strong>kéo và thả</strong> các linh kiện vào đúng vị trí trên bàn thí nghiệm sao cho mạch điện khép kín và vôn kế hiển thị một giá trị điện áp dương ({'>'} 0V).</p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                {/* Kho đồ */}
+                <div className="col-span-1 bg-slate-100 p-5 rounded-xl border border-slate-300 shadow-inner">
+                  <h4 className="font-bold text-slate-800 mb-5 text-center border-b border-slate-300 pb-3 tracking-wide uppercase text-base">Kho linh kiện (Kéo thả)</h4>
+                  <div className="space-y-5">
+                    <div className="flex gap-2 justify-center">
+                      <div draggable onDragStart={(e) => handleDragStart(e, 'elec', 'Zn')} className="px-3 py-2 bg-gray-400 text-white rounded shadow cursor-grab active:cursor-grabbing hover:-translate-y-1 transition-transform">Thanh Zn</div>
+                      <div draggable onDragStart={(e) => handleDragStart(e, 'elec', 'Cu')} className="px-3 py-2 bg-orange-400 text-white rounded shadow cursor-grab active:cursor-grabbing hover:-translate-y-1 transition-transform">Thanh Cu</div>
+                    </div>
+                    <div className="flex gap-2 justify-center">
+                      <div draggable onDragStart={(e) => handleDragStart(e, 'sol', 'ZnSO4')} className="px-3 py-2 bg-cyan-50 text-gray-700 border border-gray-300 rounded cursor-grab active:cursor-grabbing hover:-translate-y-1 transition-transform text-sm">Dd ZnSO₄ (Trong)</div>
+                      <div draggable onDragStart={(e) => handleDragStart(e, 'sol', 'CuSO4')} className="px-3 py-2 bg-blue-600 text-white border border-blue-700 rounded cursor-grab active:cursor-grabbing hover:-translate-y-1 transition-transform text-sm">Dd CuSO₄ (Xanh)</div>
+                    </div>
+                    <div className="flex justify-center gap-2">
+                      <div draggable onDragStart={(e) => handleDragStart(e, 'bridge', 'true')} className="px-4 py-2 bg-gray-500 text-white rounded shadow cursor-grab active:cursor-grabbing hover:-translate-y-1 transition-transform w-full text-center">
+                        Cầu muối KCl
+                      </div>
+                    </div>
+                    <div className="flex justify-center">
+                      <div draggable onDragStart={(e) => handleDragStart(e, 'wire', 'true')} className="px-4 py-2 bg-gray-800 text-green-400 border-2 border-gray-600 rounded shadow cursor-grab active:cursor-grabbing hover:-translate-y-1 transition-transform w-full text-center font-mono">
+                        Vôn kế & Dây nối
+                      </div>
+                    </div>
+                    <div className="flex justify-center mt-6 pt-5 border-t border-slate-300">
+                      <button onClick={() => {setP1LeftElec(null); setP1LeftSol(null); setP1RightElec(null); setP1RightSol(null); setP1SaltBridge(false); setP1Wire(false);}} className="flex items-center gap-2 text-red-600 hover:text-red-800 hover:bg-red-50 bg-white px-5 py-2.5 rounded-lg shadow-sm border border-red-200 font-bold transition-colors w-full justify-center text-base">
+                        <RefreshCw className="w-5 h-5" /> Bỏ hết ra làm lại
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bàn thí nghiệm */}
+                <div 
+                  onDrop={(e) => handleDrop(e, 'table')}
+                  onDragOver={handleDragOver}
+                  className="col-span-2 bg-slate-50 p-6 rounded-xl border-2 border-dashed border-slate-400 relative h-96 flex items-end justify-center gap-12 shadow-inner"
+                >
+                  
+                  {/* Vôn kế */}
+                  {!p1Wire && (
+                    <div className="absolute top-4 left-1/2 transform -translate-x-1/2 w-48 h-12 border-2 border-dashed border-gray-300 rounded-lg"></div>
+                  )}
+                  {p1Wire && (
+                    <div className={`absolute top-4 left-1/2 transform -translate-x-1/2 bg-gray-800 font-mono text-2xl px-6 py-2 rounded-lg border-4 border-gray-600 shadow-lg z-20 transition-colors ${isP1Success ? 'text-green-400' : 'text-red-500'}`}>
+                      {isP1Success ? '+ 1.10 V' : '0.00 V'}
+                    </div>
+                  )}
+
+                  {/* Dây điện (Nối trực tiếp vào đỉnh điện cực) */}
+                  {p1Wire && (
+                    <>
+                      {/* Dây trái */}
+                      <div className="absolute pointer-events-none border-l-4 border-t-4 rounded-tl-lg" 
+                          style={{ 
+                            left: 'calc(50% - 88px)', 
+                            top: '40px', 
+                            width: '28px', 
+                            height: '176px', // Kéo dài chính xác đến đỉnh điện cực
+                            borderColor: isP1Success ? '#ef4444' : '#4b5563',
+                            zIndex: 0
+                          }}></div>
+                      {/* Dây phải */}
+                      <div className="absolute pointer-events-none border-r-4 border-t-4 rounded-tr-lg" 
+                          style={{ 
+                            right: 'calc(50% - 88px)', 
+                            top: '40px', 
+                            width: '28px', 
+                            height: '176px',
+                            borderColor: isP1Success ? '#3b82f6' : '#4b5563',
+                            zIndex: 0
+                          }}></div>
+                    </>
+                  )}
+
+                  {/* Cầu muối */}
+                  {!p1SaltBridge && (
+                    <div className="absolute top-32 left-1/2 transform -translate-x-1/2 w-40 h-24 border-t-4 border-l-4 border-r-4 border-dashed border-gray-300 rounded-t-3xl"></div>
+                  )}
+                  {p1SaltBridge && (
+                    <div className="absolute top-32 left-1/2 transform -translate-x-1/2 w-40 h-24 border-t-8 border-l-8 border-r-8 border-gray-200 rounded-t-3xl opacity-80" style={{zIndex: 10}}>
+                       <div className="text-center text-xs mt-1 text-gray-500 font-bold">KCl</div>
+                    </div>
+                  )}
+
+                  {/* Cốc trái */}
+                  <div 
+                    onDrop={(e) => { e.stopPropagation(); handleDrop(e, 'left'); }}
+                    onDragOver={handleDragOver}
+                    className="relative w-32 h-40 border-b-4 border-l-4 border-r-4 border-gray-300 rounded-b-xl flex justify-center items-end pb-2 bg-gray-50 bg-opacity-50 transition-colors hover:bg-gray-100"
+                  >
+                    {/* Dung dịch (Chiếm 2/3 cốc ~ h-[66%]) */}
+                    {p1LeftSol === 'ZnSO4' && <div className="absolute bottom-0 w-full h-[66%] bg-cyan-50 opacity-60 rounded-b-lg transition-all duration-1000"></div>}
+                    {p1LeftSol === 'CuSO4' && <div className={`absolute bottom-0 w-full h-[66%] rounded-b-lg transition-all duration-[12000ms] ease-out ${isP1Success ? 'bg-blue-300 opacity-30' : 'bg-blue-600 opacity-70'}`}></div>}
+                    
+                    {/* Điện cực */}
+                    {renderTab1Electrode(p1LeftElec)}
+                  </div>
+
+                  {/* Cốc phải */}
+                  <div 
+                    onDrop={(e) => { e.stopPropagation(); handleDrop(e, 'right'); }}
+                    onDragOver={handleDragOver}
+                    className="relative w-32 h-40 border-b-4 border-l-4 border-r-4 border-gray-300 rounded-b-xl flex justify-center items-end pb-2 bg-gray-50 bg-opacity-50 transition-colors hover:bg-gray-100"
+                  >
+                     {/* Dung dịch (Chiếm 2/3 cốc ~ h-[66%]) */}
+                     {p1RightSol === 'ZnSO4' && <div className="absolute bottom-0 w-full h-[66%] bg-cyan-50 opacity-60 rounded-b-lg transition-all duration-1000"></div>}
+                    {p1RightSol === 'CuSO4' && <div className={`absolute bottom-0 w-full h-[66%] rounded-b-lg transition-all duration-[12000ms] ease-out ${isP1Success ? 'bg-blue-300 opacity-30' : 'bg-blue-600 opacity-70'}`}></div>}
+                    
+                    {/* Điện cực */}
+                    {renderTab1Electrode(p1RightElec)}
+                  </div>
+                </div>
+              </div>
+
+              {isP1Success && (
+                <div className="mt-6 p-4 bg-green-100 border border-green-300 rounded-xl text-green-800 flex flex-col items-center animate-bounce">
+                  <h3 className="font-bold text-xl mb-2">🎉 Chúc mừng! Bạn đã tạo thành công nguồn điện.</h3>
+                  <p>Mạch đã kín, electron bắt đầu di chuyển. Hãy sang Tab 2 để quan sát ở cấp độ vi mô nhé!</p>
+                  <button onClick={() => setActiveTab(2)} className="mt-3 px-6 py-2 bg-green-600 text-white rounded-full font-bold shadow hover:bg-green-700">
+                    Mở khóa cấp độ Vi mô 🔬
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 2: HÀNH TRÌNH ELECTRON */}
+          {activeTab === 2 && (() => {
+            // Xác định Kẽm (Anode) đang nằm ở bên nào dựa vào cấu hình Tab 1
+            const isZnLeft = p1LeftElec === 'Zn';
+
+            // Đảo chiều chuyển động của Electron tùy theo vị trí Anode
+            const eFlowKeyframes = isZnLeft ? `
+              0%   { left: calc(50% - 150px); top: 143px; opacity: 0; }
+              10%  { left: calc(50% - 150px); top: 62px; opacity: 1; }
+              45%  { left: calc(50% - 50px); top: 62px; opacity: 1; }
+              55%  { left: calc(50% + 50px); top: 62px; opacity: 1; }
+              90%  { left: calc(50% + 138px); top: 62px; opacity: 1; }
+              100% { left: calc(50% + 138px); top: 143px; opacity: 0; }
+            ` : `
+              0%   { left: calc(50% + 138px); top: 143px; opacity: 0; }
+              10%  { left: calc(50% + 138px); top: 62px; opacity: 1; }
+              45%  { left: calc(50% + 50px); top: 62px; opacity: 1; }
+              55%  { left: calc(50% - 50px); top: 62px; opacity: 1; }
+              90%  { left: calc(50% - 150px); top: 62px; opacity: 1; }
+              100% { left: calc(50% - 150px); top: 143px; opacity: 0; }
+            `;
+
+            // K+ luôn đi về phía Cathode (Cu)
+            const saltBridgeK_KF = isZnLeft ? `
+              0% { left: calc(50% - 40px); top: 220px; opacity: 0;}
+              50% { opacity: 1;}
+              100% { left: calc(50% + 40px); top: 220px; opacity: 0;}
+            ` : `
+              0% { left: calc(50% + 40px); top: 220px; opacity: 0;}
+              50% { opacity: 1;}
+              100% { left: calc(50% - 40px); top: 220px; opacity: 0;}
+            `;
+
+            // Cl- luôn đi về phía Anode (Zn)
+            const saltBridgeCl_KF = isZnLeft ? `
+              0% { left: calc(50% + 40px); top: 240px; opacity: 0;}
+              50% { opacity: 1;}
+              100% { left: calc(50% - 40px); top: 240px; opacity: 0;}
+            ` : `
+              0% { left: calc(50% - 40px); top: 240px; opacity: 0;}
+              50% { opacity: 1;}
+              100% { left: calc(50% + 40px); top: 240px; opacity: 0;}
+            `;
+
+            // Hàm Component Con: Vẽ Cốc Vi mô động dựa trên kim loại
+            const renderMicroBeaker = (metal) => {
+              const isZn = metal === 'Zn';
+              const isAnode = isZn;
+              
+              return (
+                <div className="w-40 h-full border-b-2 border-l-2 border-r-2 border-gray-600 rounded-b-xl relative flex justify-center items-end pb-2 bg-gray-800 bg-opacity-20">
+                  {/* Dung dịch (Chiếm đúng 2/3 cốc ~ h-[66%]) */}
+                  {isZn && <div className="absolute bottom-0 w-full h-[66%] bg-cyan-100 opacity-20 rounded-b-lg"></div>}
+                  {!isZn && <div className="absolute bottom-0 w-full h-[66%] bg-blue-600 opacity-60 rounded-b-lg micro-cu-sol"></div>}
+                  
+                  <div className="absolute -top-10 left-1/2 transform -translate-x-1/2 text-gray-300 font-bold whitespace-nowrap">
+                    {isAnode ? 'Anode (Cực Âm -)' : 'Cathode (Cực Dương +)'}
+                  </div>
+                  
+                  {/* Điện cực (Chia 2 phần: Trên bờ và Dưới nước để chỉ ăn mòn phần ngập) */}
+                  <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 z-10 flex flex-col items-center">
+                    {/* Phần kim loại trên mặt nước (Đã được thu nhỏ h-16 và w-10) */}
+                    <div className={`w-10 h-16 rounded-t border-t border-l border-r shadow-lg flex items-center justify-center ${isZn ? 'bg-gray-400 border-gray-300' : 'bg-orange-600 border-orange-400'}`}>
+                      <div className={`text-sm font-bold ${isZn ? 'text-gray-800' : 'text-white'}`}>{metal}(r)</div>
+                    </div>
+                    
+                    {/* Phần kim loại ngập trong dung dịch (Thu nhỏ bề ngang thành w-10, h-[153px] vẫn giữ nguyên để khớp vạch nước) */}
+                    <div className={`${isZn ? 'w-10' : 'w-14'} h-[153px] shadow-lg ${isZn ? 'bg-gray-400 micro-anode' : 'bg-orange-600 micro-cathode'}`}>
+                    </div>
+                  </div>
+
+                  {/* Ion bay ra / bám vào */}
+                  {isZn && <div className="absolute bottom-[35%] left-[20%] text-sm text-gray-400 font-bold zn-ion z-20">Zn²⁺</div>}
+                  {!isZn && <div className="absolute bottom-[35%] right-[20%] text-sm text-blue-300 font-bold cu-ion z-20">Cu²⁺</div>}
+                </div>
+              );
+            };
+
+            return (
+              <div className="animate-fade-in">
+                <div className="mb-8 bg-slate-50 p-5 rounded-r-xl border-l-4 border-purple-600 shadow-sm text-slate-800">
+                  <h3 className="font-bold text-xl mb-2 flex items-center gap-2 text-slate-900">
+                    <Video className="w-6 h-6 text-purple-600" /> Nhiệm vụ Báo cáo viên:
+                  </h3>
+                  <p className="text-lg">Hãy bật phần mềm quay màn hình của bạn. Quan sát kĩ sự di chuyển của Electron (e⁻) trên dây dẫn, sự biến đổi tại bề mặt điện cực và sự di chuyển của các Ion qua cầu muối. <strong>Thuyết minh lồng tiếng</strong> giải thích cơ chế phản ứng Oxi hóa - Khử đang diễn ra.</p>
+                </div>
+
+                <div className="bg-slate-900 rounded-2xl p-6 relative overflow-hidden h-[500px] border-4 border-slate-800 shadow-2xl">
+                  {/* CSS Animation definitions */}
+                  <style dangerouslySetInnerHTML={{__html: `
+                    /* Quỹ đạo Electron */
+                    @keyframes eFlow {
+                      ${eFlowKeyframes}
+                    }
+                    .electron {
+                      position: absolute;
+                      width: 12px; height: 12px; background: #eab308; border-radius: 50%;
+                      box-shadow: 0 0 10px #eab308;
+                      animation: eFlow 3s linear infinite;
+                      z-index: 10;
+                    }
+                    .e1 { animation-delay: 0s; }
+                    .e2 { animation-delay: 1s; }
+                    .e3 { animation-delay: 2s; }
+                    
+                    /* Zn tan ra */
+                    @keyframes znDissolve {
+                      0% { transform: translate(0, 0); opacity: 1; }
+                      100% { transform: translate(25px, 35px); opacity: 0; }
+                    }
+                    .zn-ion {
+                      animation: znDissolve 2s ease-out infinite;
+                    }
+
+                    /* Cu bám vào */
+                    @keyframes cuDeposit {
+                      0% { transform: translate(-25px, 35px); opacity: 0; }
+                      50% { opacity: 1; }
+                      100% { transform: translate(0, 0); opacity: 0; }
+                    }
+                    .cu-ion {
+                      animation: cuDeposit 2s ease-in infinite;
+                    }
+
+                    /* Cầu muối K+ và Cl- */
+                    @keyframes saltBridgeK {
+                      ${saltBridgeK_KF}
+                    }
+                    @keyframes saltBridgeCl {
+                      ${saltBridgeCl_KF}
+                    }
+                    .ion-k { position: absolute; color: #f87171; font-weight:bold; animation: saltBridgeK 3s linear infinite; z-index: 20;}
+                    .ion-cl { position: absolute; color: #4ade80; font-weight:bold; animation: saltBridgeCl 3s linear infinite; z-index: 20;}
+                    
+                    /* Ăn mòn và Bồi đắp điện cực cấp độ vi mô */
+                    @keyframes corrodeMicro {
+                      0% { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); }
+                      100% { clip-path: polygon(0 0, 100% 0, 85% 100%, 15% 100%); }
+                    }
+                    @keyframes plateMicro {
+                      0% { clip-path: polygon(10% 0, 90% 0, 90% 100%, 10% 100%); }
+                      100% { clip-path: polygon(10% 0, 90% 0, 100% 100%, 0 100%); }
+                    }
+                    .micro-anode { animation: corrodeMicro 30s forwards; }
+                    .micro-cathode { animation: plateMicro 30s forwards; clip-path: polygon(10% 0, 90% 0, 90% 100%, 10% 100%); }
+
+                    /* Màu dung dịch CuSO4 nhạt dần do mất ion Cu2+ */
+                    @keyframes fadeCuSO4Micro {
+                      0% { background-color: rgb(37, 99, 235); opacity: 0.6; } /* blue-600 */
+                      100% { background-color: rgb(147, 197, 253); opacity: 0.2; } /* blue-300, nhạt đi */
+                    }
+                    .micro-cu-sol { animation: fadeCuSO4Micro 30s forwards; }
+                  `}} />
+
+                  <h2 className="text-white text-center text-xl font-bold mb-4">Góc nhìn Vi mô (Microscopic View)</h2>
+
+                  {/* Vôn kế */}
+                  <div className="absolute top-12 left-1/2 transform -translate-x-1/2 bg-black text-green-500 font-mono text-xl px-4 py-1 rounded border-2 border-gray-500 z-20">1.10 V</div>
+
+                  {/* Dây dẫn (Thiết kế vuông góc nối đúng đỉnh điện cực) */}
+                  <div className="absolute pointer-events-none border-l-4 border-t-4 rounded-tl-lg border-gray-500" 
+                      style={{ left: 'calc(50% - 144px)', top: '68px', width: '94px', height: '75px', zIndex: 0 }}></div>
+                  <div className="absolute pointer-events-none border-r-4 border-t-4 rounded-tr-lg border-gray-500" 
+                      style={{ right: 'calc(50% - 144px)', top: '68px', width: '94px', height: '75px', zIndex: 0 }}></div>
+
+                  {/* Dòng electron */}
+                  <div className="electron e1"></div><div className="electron e2"></div><div className="electron e3"></div>
+                  <div className="absolute top-[38px] left-[50%] transform -translate-x-1/2 text-yellow-400 font-bold text-lg animate-pulse">
+                    {isZnLeft ? 'e⁻ →' : '← e⁻'}
+                  </div>
+
+                  {/* Bể chứa Tái hiện Động */}
+                  <div className="relative mt-40 h-64 w-full flex justify-center gap-32">
+                    {/* Cốc Trái (Nhận diện động từ Tab 1) */}
+                    {renderMicroBeaker(p1LeftElec)}
+
+                    {/* Cầu muối */}
+                    <div className="absolute top-10 left-1/2 transform -translate-x-1/2 w-72 h-32 border-t-8 border-l-8 border-r-8 border-gray-400 opacity-60 rounded-t-full flex items-center justify-center pointer-events-none">
+                      <span className="text-white text-xs mt-16 font-bold">Cầu muối KCl</span>
+                    </div>
+
+                    {/* Cốc Phải (Nhận diện động từ Tab 1) */}
+                    {renderMicroBeaker(p1RightElec)}
+                  </div>
+
+                  {/* Các Ion bay trong Cầu Muối */}
+                  <div className="ion-k text-sm">K⁺</div>
+                  <div className="ion-cl text-sm">Cl⁻</div>
+
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* TAB 3: KỸ SƯ NĂNG LƯỢNG */}
+          {activeTab === 3 && (
+            <div className="animate-fade-in grid grid-cols-1 lg:grid-cols-2 gap-8">
+              
+              {/* Bảng điều khiển */}
+              <div className="bg-slate-50 p-6 rounded-xl border border-slate-300 shadow-sm">
+                 <div className="mb-8 bg-white p-5 rounded-r-xl border-l-4 border-emerald-600 shadow-sm text-slate-800">
+                  <h3 className="font-bold text-xl mb-2 flex items-center gap-2 text-slate-900">
+                    <Settings className="w-6 h-6 text-emerald-600" /> Nhiệm vụ Kỹ sư:
+                  </h3>
+                  <p className="text-lg">Hãy thay đổi cặp kim loại và nồng độ dung dịch để tối ưu hóa nguồn điện. Ghi lại giá trị sức điện động pin và tìm ra công thức tính sức điện động pin và cách tổ hợp tạo ra <strong>Suất điện động lớn nhất</strong>.</p>
+                </div>
+
+                <div className="space-y-6">
+                  {/* Cốc 1 */}
+                  <div className="p-5 bg-white rounded-lg border border-slate-300 shadow-sm">
+                    <h4 className="font-bold text-slate-800 mb-4 border-b border-slate-200 pb-2 uppercase tracking-wide text-sm">Bán pin 1</h4>
+                    <div className="grid grid-cols-2 gap-5">
+                      <div>
+                        <label className="block text-base font-bold text-slate-600 mb-2">Kim loại điện cực</label>
+                        <select value={p3LeftMetal} onChange={(e) => setP3LeftMetal(e.target.value)} className="w-full p-2.5 border border-slate-300 rounded focus:ring-2 focus:ring-emerald-500 bg-slate-50 text-lg">
+                          {METALS.map(m => <option key={m} value={m}>{m} (E° = {STANDARD_POTENTIALS[m].e0}V)</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-base font-bold text-slate-600 mb-2">Nồng độ [{STANDARD_POTENTIALS[p3LeftMetal].ion}] (M)</label>
+                        <input type="range" min="0.01" max="2.0" step="0.01" value={p3LeftConc} onChange={(e) => setP3LeftConc(parseFloat(e.target.value))} className="w-full accent-emerald-600" />
+                        <div className="text-right text-lg font-mono font-bold text-slate-700">{p3LeftConc} M</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Cốc 2 */}
+                  <div className="p-5 bg-white rounded-lg border border-slate-300 shadow-sm">
+                    <h4 className="font-bold text-slate-800 mb-4 border-b border-slate-200 pb-2 uppercase tracking-wide text-sm">Bán pin 2</h4>
+                    <div className="grid grid-cols-2 gap-5">
+                      <div>
+                        <label className="block text-base font-bold text-slate-600 mb-2">Kim loại điện cực</label>
+                        <select value={p3RightMetal} onChange={(e) => setP3RightMetal(e.target.value)} className="w-full p-2.5 border border-slate-300 rounded focus:ring-2 focus:ring-emerald-500 bg-slate-50 text-lg">
+                           {METALS.map(m => <option key={m} value={m}>{m} (E° = {STANDARD_POTENTIALS[m].e0}V)</option>)}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-base font-bold text-slate-600 mb-2">Nồng độ [{STANDARD_POTENTIALS[p3RightMetal].ion}] (M)</label>
+                        <input type="range" min="0.01" max="2.0" step="0.01" value={p3RightConc} onChange={(e) => setP3RightConc(parseFloat(e.target.value))} className="w-full accent-emerald-600" />
+                        <div className="text-right text-lg font-mono font-bold text-slate-700">{p3RightConc} M</div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Vôn kế & Nút lưu */}
+                  <div className="flex items-center justify-between bg-slate-900 text-white p-5 rounded-xl border-2 border-slate-800 shadow-lg">
+                    <div>
+                      <div className="text-sm text-slate-400 uppercase tracking-wider font-bold mb-1">Suất điện động (E_cell)</div>
+                      <div className="text-4xl font-mono text-emerald-400 drop-shadow-md">{calculateVoltage(p3LeftMetal, p3LeftConc, p3RightMetal, p3RightConc)} V</div>
+                    </div>
+                    <button onClick={recordData} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white px-5 py-3 rounded-lg font-bold transition-colors shadow-md border border-emerald-500 text-lg">
+                      <Activity className="w-6 h-6" /> Ghi dữ liệu
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {/* Bảng Dữ liệu */}
+              <div className="bg-slate-50 p-6 rounded-xl border border-slate-300 shadow-sm overflow-hidden flex flex-col">
+                <h3 className="font-bold text-xl mb-5 text-slate-800 border-b border-slate-300 pb-3 uppercase tracking-wide">Sổ tay dữ liệu (Lab Notebook)</h3>
+                <div className="overflow-y-auto flex-1 border border-slate-300 rounded-lg bg-white shadow-inner">
+                  <table className="w-full text-left text-lg">
+                    <thead className="bg-slate-200 text-slate-800 sticky top-0 shadow-sm">
+                      <tr>
+                        <th className="p-4 border-b border-slate-300 font-bold">Lần thử</th>
+                        <th className="p-4 border-b border-slate-300 font-bold">Bán pin 1 (Anode)</th>
+                        <th className="p-4 border-b border-slate-300 font-bold">Bán pin 2 (Cathode)</th>
+                        <th className="p-4 border-b border-slate-300 font-bold text-right">E_cell (V)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {p3DataLog.length === 0 ? (
+                        <tr>
+                          <td colSpan="4" className="text-center p-8 text-slate-500 italic">Chưa có dữ liệu. Hãy thiết lập cấu hình và bấm "Ghi dữ liệu".</td>
+                        </tr>
+                      ) : (
+                        p3DataLog.map((row, idx) => {
+                          // Xác định logic Anode/Cathode dựa vào giá trị e0 để hiển thị đúng cột
+                          const e1 = STANDARD_POTENTIALS[row.left.split(' ')[0]].e0;
+                          const e2 = STANDARD_POTENTIALS[row.right.split(' ')[0]].e0;
+                          const anode = e1 < e2 ? row.left : row.right;
+                          const cathode = e1 < e2 ? row.right : row.left;
+
+                          return (
+                            <tr key={idx} className="hover:bg-slate-50 transition-colors">
+                              <td className="p-4 font-bold text-slate-500">#{row.id}</td>
+                              <td className="p-4 text-red-700 font-medium">{row.voltage === '0.00' ? row.left : anode} (-)</td>
+                              <td className="p-4 text-blue-700 font-medium">{row.voltage === '0.00' ? row.right : cathode} (+)</td>
+                              <td className="p-4 text-right font-mono font-bold text-emerald-600 text-xl">{row.voltage}</td>
+                            </tr>
+                          )
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {p3DataLog.length > 0 && (
+                   <button onClick={() => setP3DataLog([])} className="mt-5 text-base font-bold text-red-600 hover:text-red-800 hover:bg-red-50 py-2 px-4 rounded transition-colors text-right w-full border border-transparent hover:border-red-200">Xóa toàn bộ dữ liệu</button>
+                )}
+              </div>
+
+            </div>
+          )}
+
+        </div>
+      </div>
+    </div>
+  );
+}
